@@ -33,7 +33,7 @@ public enum CubeConnectionState: Equatable {
         switch self {
         case .bluetoothUnavailable(let reason): return reason
         case .disconnected: return "Disconnected"
-        case .scanning: return "Scanning for GAN Cube…"
+        case .scanning: return "Scanning for Smartcube…"
         case .connecting(let name): return "Connecting to \(name)…"
         case .needsMACAddress(let name): return "MAC Address Needed for \(name)"
         case .connected(let name, let gen): return "Connected: \(name) (\(gen.rawValue))"
@@ -54,6 +54,7 @@ public final class GanCubeBluetoothManager: NSObject, ObservableObject {
     @Published public private(set) var discoveredCubes: [DiscoveredCube] = []
     @Published public private(set) var calibrationStep: CalibrationStep = .waitingForRightTurn
     @Published public private(set) var isCalibrated: Bool = false
+    @Published public private(set) var calibrationDescription: String = "Default orientation"
     @Published public private(set) var batteryLevel: Int?
     @Published public private(set) var hardwareName: String?
     @Published public private(set) var lastMoveText: String?
@@ -104,6 +105,7 @@ public final class GanCubeBluetoothManager: NSObject, ObservableObject {
     public func confirmCalibration() {
         orientationMapper = .identity
         calibrationRawRightFace = nil
+        calibrationDescription = "Default orientation"
         calibrationStep = .calibrated
         isCalibrated = true
     }
@@ -111,6 +113,7 @@ public final class GanCubeBluetoothManager: NSObject, ObservableObject {
     public func resetCalibration() {
         orientationMapper = .identity
         calibrationRawRightFace = nil
+        calibrationDescription = "Not calibrated"
         calibrationStep = .waitingForRightTurn
         isCalibrated = false
     }
@@ -126,6 +129,7 @@ public final class GanCubeBluetoothManager: NSObject, ObservableObject {
             if let rawRight = calibrationRawRightFace,
                let mapper = CubeOrientationMapper(rawRight: rawRight, rawUp: move.face) {
                 orientationMapper = mapper
+                calibrationDescription = mapper.orientationLabel
                 calibrationStep = .calibrated
                 isCalibrated = true
             }
@@ -248,14 +252,8 @@ public final class GanCubeBluetoothManager: NSObject, ObservableObject {
         activePeripheral = peripheral
         peripheral.delegate = self
 
-        let name = peripheral.name ?? "GAN Cube"
-        guard let mac = macByID[peripheral.identifier] else {
-            appendLog("No MAC address in advertisement for \(name); prompting user.")
-            connectionState = .needsMACAddress(name)
-            return
-        }
-
-        appendLog("Connecting to \(name) (MAC: \(mac))…")
+        let name = peripheral.name ?? "Smart Cube"
+        appendLog("Connecting to \(name)…")
         UserDefaults.standard.set(peripheral.identifier.uuidString, forKey: Keys.lastPeripheralID)
         connectionState = .connecting(name)
         centralManager.connect(peripheral, options: nil)
@@ -310,16 +308,20 @@ public final class GanCubeBluetoothManager: NSObject, ObservableObject {
     }
 
     private func sendRawCommand(_ rawMessage: Data) {
-        guard let encrypter,
-              let commandCharacteristic,
+        guard let commandCharacteristic,
               let peripheral = activePeripheral,
               peripheral.state == .connected else { return }
         do {
-            let encrypted = try encrypter.encrypt(rawMessage)
+            let payload: Data
+            if let encrypter = self.encrypter {
+                payload = try encrypter.encrypt(rawMessage)
+            } else {
+                payload = rawMessage
+            }
             let writeType: CBCharacteristicWriteType = commandCharacteristic.properties.contains(.write)
                 ? .withResponse
                 : .withoutResponse
-            peripheral.writeValue(encrypted, for: commandCharacteristic, type: writeType)
+            peripheral.writeValue(payload, for: commandCharacteristic, type: writeType)
         } catch {
             // Ignore transient write errors
         }
@@ -508,6 +510,10 @@ extension GanCubeBluetoothManager: CBPeripheralDelegate {
             let gen2Svc = CBUUID(string: GanCubeDefinitions.gen2ServiceUUID)
             let gen3Svc = CBUUID(string: GanCubeDefinitions.gen3ServiceUUID)
             let gen4Svc = CBUUID(string: GanCubeDefinitions.gen4ServiceUUID)
+            let giikerSvc = CBUUID(string: GanCubeDefinitions.giikerDataServiceUUID)
+            let gocubeSvc = CBUUID(string: GanCubeDefinitions.gocubeServiceUUID)
+            let qiyiSvc = CBUUID(string: GanCubeDefinitions.qiyiServiceUUID)
+            let moyu32Svc = CBUUID(string: GanCubeDefinitions.moyu32ServiceUUID)
 
             for service in services {
                 if service.uuid == gen2Svc {
@@ -529,18 +535,52 @@ extension GanCubeBluetoothManager: CBPeripheralDelegate {
                     ], for: service)
                     return
                 } else if service.uuid == gen4Svc {
-                    activeGeneration = .gen4
+                    let is251 = GanCubeDefinitions.isGan251Device(peripheral.name)
+                    activeGeneration = is251 ? .gan251 : .gen4
                     protocolDriver = GanGen4ProtocolDriver()
-                    appendLog("Matched GAN Gen4 service")
+                    appendLog("Matched \(activeGeneration!.rawValue) service")
                     peripheral.discoverCharacteristics([
                         CBUUID(string: GanCubeDefinitions.gen4CommandCharacteristicUUID),
-                        CBUUID(string: GanCubeDefinitions.gen4StateCharacteristicUUID)
+                        CBUUID(string: GanCubeDefinitions.gen4StateCharacteristicUUID),
+                        CBUUID(string: GanCubeDefinitions.gan251CommandCharacteristicAltUUID)
+                    ], for: service)
+                    return
+                } else if service.uuid == giikerSvc {
+                    activeGeneration = .giiker
+                    protocolDriver = GiikerProtocolDriver()
+                    appendLog("Matched Giiker service")
+                    peripheral.discoverCharacteristics([
+                        CBUUID(string: GanCubeDefinitions.giikerDataCharacteristicUUID)
+                    ], for: service)
+                    return
+                } else if service.uuid == gocubeSvc {
+                    activeGeneration = .gocube
+                    protocolDriver = GoCubeProtocolDriver()
+                    appendLog("Matched GoCube / Rubik's service")
+                    peripheral.discoverCharacteristics([
+                        CBUUID(string: GanCubeDefinitions.gocubeWriteCharacteristicUUID),
+                        CBUUID(string: GanCubeDefinitions.gocubeReadCharacteristicUUID)
+                    ], for: service)
+                    return
+                } else if service.uuid == moyu32Svc {
+                    activeGeneration = .moyu32
+                    appendLog("Matched MoYu32 service")
+                    peripheral.discoverCharacteristics([
+                        CBUUID(string: GanCubeDefinitions.moyu32ReadCharacteristicUUID),
+                        CBUUID(string: GanCubeDefinitions.moyu32WriteCharacteristicUUID)
+                    ], for: service)
+                    return
+                } else if service.uuid == qiyiSvc {
+                    activeGeneration = .qiyi
+                    appendLog("Matched QiYi service")
+                    peripheral.discoverCharacteristics([
+                        CBUUID(string: GanCubeDefinitions.qiyiCubeCharacteristicUUID)
                     ], for: service)
                     return
                 }
             }
-            // No matching GAN service found
-            lastError = "No GAN Gen2/Gen3/Gen4 service found. Found: [\(foundUUIDs)]"
+            // No matching smartcube service found
+            lastError = "No supported smartcube service found. Found: [\(foundUUIDs)]"
             appendLog(lastError!)
             disconnect()
         }
@@ -557,49 +597,98 @@ extension GanCubeBluetoothManager: CBPeripheralDelegate {
                 return
             }
 
-            guard let gen = activeGeneration, let mac = macByID[peripheral.identifier] else {
-                lastError = "Missing generation or MAC address during characteristic setup."
+            guard let gen = activeGeneration else {
+                lastError = "Missing cube generation during characteristic setup."
                 disconnect()
                 return
             }
 
-            let cmdUUID: CBUUID
-            let stateUUID: CBUUID
+            let needsMAC: Bool
+            switch gen {
+            case .giiker, .gocube:
+                needsMAC = false
+            case .gen2, .gen3, .gen4, .gan251, .qiyi, .moyu32:
+                needsMAC = true
+            }
+
+            let mac = macByID[peripheral.identifier]
+            if needsMAC && mac == nil {
+                appendLog("MAC address required for \(gen.rawValue); prompting user.")
+                connectionState = .needsMACAddress(peripheral.name ?? gen.rawValue)
+                return
+            }
+
             switch gen {
             case .gen2:
-                cmdUUID = CBUUID(string: GanCubeDefinitions.gen2CommandCharacteristicUUID)
-                stateUUID = CBUUID(string: GanCubeDefinitions.gen2StateCharacteristicUUID)
+                let cmdUUID = CBUUID(string: GanCubeDefinitions.gen2CommandCharacteristicUUID)
+                let stateUUID = CBUUID(string: GanCubeDefinitions.gen2StateCharacteristicUUID)
+                for ch in chars {
+                    if ch.uuid == cmdUUID { commandCharacteristic = ch }
+                    else if ch.uuid == stateUUID { stateCharacteristic = ch }
+                }
             case .gen3:
-                cmdUUID = CBUUID(string: GanCubeDefinitions.gen3CommandCharacteristicUUID)
-                stateUUID = CBUUID(string: GanCubeDefinitions.gen3StateCharacteristicUUID)
-            case .gen4:
-                cmdUUID = CBUUID(string: GanCubeDefinitions.gen4CommandCharacteristicUUID)
-                stateUUID = CBUUID(string: GanCubeDefinitions.gen4StateCharacteristicUUID)
-            }
-
-            for ch in chars {
-                if ch.uuid == cmdUUID {
-                    commandCharacteristic = ch
-                } else if ch.uuid == stateUUID {
+                let cmdUUID = CBUUID(string: GanCubeDefinitions.gen3CommandCharacteristicUUID)
+                let stateUUID = CBUUID(string: GanCubeDefinitions.gen3StateCharacteristicUUID)
+                for ch in chars {
+                    if ch.uuid == cmdUUID { commandCharacteristic = ch }
+                    else if ch.uuid == stateUUID { stateCharacteristic = ch }
+                }
+            case .gen4, .gan251:
+                let cmdUUID = CBUUID(string: GanCubeDefinitions.gen4CommandCharacteristicUUID)
+                let altCmdUUID = CBUUID(string: GanCubeDefinitions.gan251CommandCharacteristicAltUUID)
+                let stateUUID = CBUUID(string: GanCubeDefinitions.gen4StateCharacteristicUUID)
+                for ch in chars {
+                    if ch.uuid == cmdUUID || (gen == .gan251 && ch.uuid == altCmdUUID) { commandCharacteristic = ch }
+                    else if ch.uuid == stateUUID { stateCharacteristic = ch }
+                }
+            case .giiker:
+                let dataUUID = CBUUID(string: GanCubeDefinitions.giikerDataCharacteristicUUID)
+                for ch in chars where ch.uuid == dataUUID {
                     stateCharacteristic = ch
                 }
+            case .gocube:
+                let writeUUID = CBUUID(string: GanCubeDefinitions.gocubeWriteCharacteristicUUID)
+                let readUUID = CBUUID(string: GanCubeDefinitions.gocubeReadCharacteristicUUID)
+                for ch in chars {
+                    if ch.uuid == writeUUID { commandCharacteristic = ch }
+                    else if ch.uuid == readUUID { stateCharacteristic = ch }
+                }
+            case .qiyi:
+                let cubeUUID = CBUUID(string: GanCubeDefinitions.qiyiCubeCharacteristicUUID)
+                for ch in chars where ch.uuid == cubeUUID {
+                    commandCharacteristic = ch
+                    stateCharacteristic = ch
+                }
+                if let mac { protocolDriver = QiYiProtocolDriver(mac: mac) }
+            case .moyu32:
+                let readUUID = CBUUID(string: GanCubeDefinitions.moyu32ReadCharacteristicUUID)
+                let writeUUID = CBUUID(string: GanCubeDefinitions.moyu32WriteCharacteristicUUID)
+                for ch in chars {
+                    if ch.uuid == writeUUID { commandCharacteristic = ch }
+                    else if ch.uuid == readUUID { stateCharacteristic = ch }
+                }
+                if let mac { protocolDriver = Moyu32ProtocolDriver(mac: mac) }
             }
 
-            guard let stateChar = stateCharacteristic, commandCharacteristic != nil else {
+            guard let stateChar = stateCharacteristic else {
                 let found = chars.map { $0.uuid.uuidString }.joined(separator: ", ")
-                lastError = "Missing GAN command/state characteristics. Found: [\(found)]"
+                lastError = "Missing state characteristic for \(gen.rawValue). Found: [\(found)]"
                 appendLog(lastError!)
                 disconnect()
                 return
             }
 
-            do {
-                let keyPair = GanCubeDefinitions.keyPair(forDeviceName: peripheral.name)
-                encrypter = try GanCubeEncrypter(keyPair: keyPair, mac: mac)
-            } catch {
-                lastError = "Invalid MAC address (\(mac)): \(error.localizedDescription)"
-                connectionState = .needsMACAddress(peripheral.name ?? "GAN Cube")
-                return
+            if gen == .gen2 || gen == .gen3 || gen == .gen4 || gen == .gan251, let mac {
+                do {
+                    let keyPair = GanCubeDefinitions.keyPair(forDeviceName: peripheral.name)
+                    encrypter = try GanCubeEncrypter(keyPair: keyPair, mac: mac)
+                } catch {
+                    lastError = "Invalid MAC address (\(mac)): \(error.localizedDescription)"
+                    connectionState = .needsMACAddress(peripheral.name ?? "Smart Cube")
+                    return
+                }
+            } else {
+                encrypter = nil
             }
 
             appendLog("Enabling notifications on state characteristic…")
@@ -644,14 +733,27 @@ extension GanCubeBluetoothManager: CBPeripheralDelegate {
     }
 
     nonisolated public func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard error == nil, let data = characteristic.value, data.count >= 16 else { return }
+        guard error == nil, let data = characteristic.value, !data.isEmpty else { return }
         let timestamp = Date().timeIntervalSinceReferenceDate
         Task { @MainActor in
-            guard let encrypter, let driver = protocolDriver else { return }
+            guard let driver = protocolDriver, let gen = activeGeneration else { return }
             do {
-                let decrypted = try encrypter.decrypt(data)
+                let payload: Data
+                if let encrypter {
+                    guard data.count >= 16 else { return }
+                    let dec = try encrypter.decrypt(data)
+                    switch gen {
+                    case .gen2: guard GanPacketValidator.isValidGen2(dec) else { return }
+                    case .gen3: guard GanPacketValidator.isValidGen3(dec) else { return }
+                    case .gen4, .gan251: guard GanPacketValidator.isValidGen4(dec) else { return }
+                    default: break
+                    }
+                    payload = dec
+                } else {
+                    payload = data
+                }
                 let events = driver.handleStateEvent(
-                    decrypted,
+                    payload,
                     timestamp: timestamp,
                     sendRawCommand: { [weak self] raw in
                         self?.sendRawCommand(raw)

@@ -6,6 +6,8 @@
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>PermLaunch</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>com.permlaunch.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -27,7 +29,7 @@
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>PermLaunch uses Bluetooth to connect to your GAN smartcube and receive move events.</string>
+    <string>PermLaunch uses Bluetooth to connect to your smartcube and receive move events.</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>PermLaunch runs user-configured AppleScripts when a cube macro algorithm is matched.</string>
 </dict>

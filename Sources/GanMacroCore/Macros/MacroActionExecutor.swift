@@ -5,20 +5,36 @@ import CoreGraphics
 
 public protocol MacroActionExecuting {
     @MainActor func execute(_ action: MacroAction)
+    @MainActor func execute(_ actions: [MacroAction])
 }
 
 @MainActor
 public final class MacroActionExecutor: MacroActionExecuting {
-    public init() {}
+    public var onToggleDetection: (() -> Void)?
+
+    public init(onToggleDetection: (() -> Void)? = nil) {
+        self.onToggleDetection = onToggleDetection
+    }
+
+    public func execute(_ actions: [MacroAction]) {
+        for (index, action) in actions.enumerated() {
+            if index == 0 {
+                execute(action)
+            } else {
+                let delay = Double(index) * 0.08
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    self.execute(action)
+                }
+            }
+        }
+    }
 
     public static func isAccessibilityTrusted(prompt: Bool = false) -> Bool {
-        let options = ["AXTrustedCheckOptionPrompt": prompt] as CFDictionary
-        let axTrusted = AXIsProcessTrustedWithOptions(options)
-        let postAccess = CGPreflightPostEventAccess()
-        if prompt && !postAccess {
-            CGRequestPostEventAccess()
+        if prompt {
+            let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
+            return AXIsProcessTrustedWithOptions(options)
         }
-        return axTrusted && postAccess
+        return AXIsProcessTrusted()
     }
 
     public func execute(_ action: MacroAction) {
@@ -38,7 +54,7 @@ public final class MacroActionExecutor: MacroActionExecuting {
             }
 
         case .typeText(let text):
-            guard !text.isEmpty, Self.isAccessibilityTrusted(prompt: true) else { return }
+            guard !text.isEmpty else { return }
             DispatchQueue.global(qos: .userInteractive).async {
                 let source = CGEventSource(stateID: .combinedSessionState)
                 let utf16 = Array(text.utf16)
@@ -76,21 +92,31 @@ public final class MacroActionExecutor: MacroActionExecuting {
                 }
             }
 
-        case .simulateKeystroke(let keyCode, let modifiers, _):
-            guard Self.isAccessibilityTrusted(prompt: true) else { return }
+        case .simulateKeystroke(let keyCode, let modifiers, _, let holdDurationMs, let repeatCount, let delayBetweenMs):
+            let clampedHold = max(5, min(holdDurationMs, 10_000))
+            let clampedRepeats = max(1, min(repeatCount, 50))
+            let clampedDelay = max(0, min(delayBetweenMs, 10_000))
             DispatchQueue.global(qos: .userInteractive).async {
                 var flags = CGEventFlags(rawValue: modifiers)
                 flags.insert(.maskNonCoalesced)
                 let source = CGEventSource(stateID: .combinedSessionState)
-                if let keyDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: true),
-                   let keyUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: false) {
-                    keyDown.flags = flags
-                    keyUp.flags = flags
-                    keyDown.post(tap: .cgSessionEventTap)
-                    usleep(15_000)
-                    keyUp.post(tap: .cgSessionEventTap)
+                for i in 0..<clampedRepeats {
+                    if let keyDown = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: true),
+                       let keyUp = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: false) {
+                        keyDown.flags = flags
+                        keyUp.flags = flags
+                        keyDown.post(tap: .cgSessionEventTap)
+                        usleep(useconds_t(clampedHold) * 1000)
+                        keyUp.post(tap: .cgSessionEventTap)
+                    }
+                    if i < clampedRepeats - 1 && clampedDelay > 0 {
+                        usleep(useconds_t(clampedDelay) * 1000)
+                    }
                 }
             }
+
+        case .toggleDetection:
+            onToggleDetection?()
         }
     }
 }

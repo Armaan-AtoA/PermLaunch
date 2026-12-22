@@ -6,6 +6,7 @@ import GanMacroCore
 final class MainWindowUIState: ObservableObject {
     @Published var manualMAC: String = ""
     @Published var searchText: String = ""
+    @Published var showSidebar: Bool = true
 }
 
 struct MainWindowView: View {
@@ -21,19 +22,37 @@ struct MainWindowView: View {
         return appState.store.macros.filter {
             $0.name.localizedCaseInsensitiveContains(query)
                 || $0.algorithmDisplay.localizedCaseInsensitiveContains(query)
-                || $0.action.summary.localizedCaseInsensitiveContains(query)
+                || $0.actionsSummary.localizedCaseInsensitiveContains(query)
         }
     }
 
+    private var showMandatoryCalibrationOverlay: Bool {
+        bt.connectionState.isConnected && !bt.isCalibrated && appState.requireCalibrationPopup
+    }
+
     var body: some View {
-        NavigationSplitView {
-            sidebarContent
-                .navigationSplitViewColumnWidth(min: 270, ideal: 300, max: 350)
-        } detail: {
+        HStack(spacing: 0) {
+            if uiState.showSidebar {
+                sidebarContent
+                    .frame(width: 300)
+                    .background(Color(nsColor: .windowBackgroundColor))
+                Divider()
+            }
             detailContent
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
         .frame(minWidth: 760, minHeight: 520)
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    uiState.showSidebar.toggle()
+                } label: {
+                    Label("Toggle Sidebar", systemImage: "sidebar.left")
+                }
+                .help("Show or hide the sidebar")
+            }
+
             ToolbarItemGroup(placement: .primaryAction) {
                 if bt.connectionState.isConnected && bt.isCalibrated {
                     Toggle(isOn: Binding(
@@ -51,6 +70,13 @@ struct MainWindowView: View {
                 }
 
                 Button {
+                    appState.cycleAppearance()
+                } label: {
+                    Label(appState.appearanceMode.rawValue, systemImage: appState.appearanceMode.systemImageName)
+                }
+                .help("Theme: \(appState.appearanceMode.rawValue) (click to switch System / Light / Dark)")
+
+                Button {
                     appState.openAddMacro()
                 } label: {
                     Label("Add Macro", systemImage: "plus")
@@ -59,7 +85,7 @@ struct MainWindowView: View {
             }
         }
         .sheet(isPresented: Binding(
-            get: { appState.isMacroEditorPresented },
+            get: { appState.isMacroEditorPresented && !showMandatoryCalibrationOverlay },
             set: { if !$0 { appState.closeMacroEditor() } }
         )) {
             MacroEditorView(
@@ -67,6 +93,13 @@ struct MainWindowView: View {
                 editingMacro: appState.editingMacro,
                 onDismiss: { appState.closeMacroEditor() }
             )
+        }
+        .sheet(isPresented: Binding(
+            get: { showMandatoryCalibrationOverlay },
+            set: { _ in }
+        )) {
+            mandatoryCalibrationPopup
+                .interactiveDismissDisabled(true)
         }
     }
 
@@ -142,7 +175,7 @@ struct MainWindowView: View {
                 .foregroundStyle(statusColor)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(bt.hardwareName ?? "GAN Smartcube")
+                Text(bt.hardwareName ?? "Smartcube")
                     .font(.headline)
                 Text(bt.connectionState.statusText)
                     .font(.caption)
@@ -296,7 +329,7 @@ struct MainWindowView: View {
             GroupBox {
                 VStack(alignment: .leading, spacing: 8) {
                     if bt.isCalibrated {
-                        Label("Calibrated (Green Front, Yellow Up)", systemImage: "checkmark.seal.fill")
+                        Label("Calibrated (\(bt.calibrationDescription))", systemImage: "checkmark.seal.fill")
                             .font(.subheadline)
                             .foregroundStyle(.green)
                     } else {
@@ -444,7 +477,7 @@ struct MainWindowView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(.quaternary.opacity(0.35))
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.75))
     }
 
     private var emptyMacrosView: some View {
@@ -493,7 +526,7 @@ struct MainWindowView: View {
                     Text(macro.algorithmDisplay)
                         .font(.system(.subheadline, design: .monospaced).weight(.medium))
                         .foregroundStyle(.primary)
-                    Text(macro.action.summary)
+                    Text(macro.actionsSummary)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -501,12 +534,6 @@ struct MainWindowView: View {
                 Spacer()
 
                 HStack(spacing: 6) {
-                    Button("Test") {
-                        appState.executor.execute(macro.action)
-                    }
-                    .controlSize(.small)
-                    .help("Test this action now")
-
                     Button {
                         appState.openEditMacro(macro)
                     } label: {
@@ -527,5 +554,59 @@ struct MainWindowView: View {
             }
             .padding(.vertical, 2)
         }
+    }
+
+    private var mandatoryCalibrationPopup: some View {
+        VStack(spacing: 18) {
+            Image(systemName: "cube.transparent")
+                .font(.system(size: 44))
+                .foregroundStyle(Color.accentColor)
+
+            Text("Calibrate Your Cube")
+                .font(.title.weight(.bold))
+
+            Text("Hold your cube in any comfortable orientation, then turn your Right face once and your Top face once.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    Image(systemName: bt.calibrationStep == .waitingForRightTurn ? "circle.inset.filled" : "checkmark.circle.fill")
+                        .font(.title3)
+                        .foregroundStyle(bt.calibrationStep == .waitingForRightTurn ? Color.accentColor : Color.green)
+                    Text("1. Turn your Right face once")
+                        .font(.headline.weight(bt.calibrationStep == .waitingForRightTurn ? .semibold : .regular))
+                }
+
+                HStack(spacing: 10) {
+                    Image(systemName: bt.calibrationStep == .waitingForTopTurn ? "circle.inset.filled" : "circle")
+                        .font(.title3)
+                        .foregroundStyle(bt.calibrationStep == .waitingForTopTurn ? Color.accentColor : Color.secondary)
+                    Text("2. Turn your Top face once")
+                        .font(.headline.weight(bt.calibrationStep == .waitingForTopTurn ? .semibold : .regular))
+                        .foregroundStyle(bt.calibrationStep == .waitingForTopTurn ? .primary : .secondary)
+                }
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 10))
+
+            HStack {
+                Button("Reset Calibration") {
+                    bt.resetCalibration()
+                }
+                .controlSize(.regular)
+
+                Spacer()
+
+                Text("Can be disabled in Settings (⌘,)")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(24)
+        .frame(width: 440)
     }
 }

@@ -45,9 +45,20 @@ public final class MacroDetector: ObservableObject {
     }
 
     public func handleMove(_ move: String, isConnected: Bool, isCalibrated: Bool) {
-        guard isArmed, !isPausedForRecording, isConnected, isCalibrated else { return }
+        guard !isPausedForRecording, isConnected, isCalibrated else { return }
+        if !isArmed && !store.hasEnabledToggleMacro() { return }
 
         liveBuffer.append(move)
+
+        // Variable buffer: if current buffer is an exact match AND no longer enabled macro
+        // shares it as a prefix, fire immediately without waiting for the 2-second idle gap.
+        if let match = store.findExactMatch(for: liveBuffer, enabledOnly: true),
+           (isArmed || match.actions.contains(.toggleDetection)),
+           !store.hasLongerPrefixMatch(for: liveBuffer, enabledOnly: true, toggleOnly: !isArmed) {
+            evaluateBufferNow()
+            return
+        }
+
         scheduleIdleEvaluation()
     }
 
@@ -67,10 +78,11 @@ public final class MacroDetector: ObservableObject {
         guard !sequence.isEmpty else { return }
 
         lastEvaluatedSequence = sequence
-        if let match = store.findExactMatch(for: sequence, enabledOnly: true) {
+        if let match = store.findExactMatch(for: sequence, enabledOnly: true),
+           (isArmed || match.actions.contains(.toggleDetection)) {
             lastDidMatch = true
             lastMatchedMacroName = match.name
-            executor.execute(match.action)
+            executor.execute(match.actions)
         } else {
             lastDidMatch = false
         }

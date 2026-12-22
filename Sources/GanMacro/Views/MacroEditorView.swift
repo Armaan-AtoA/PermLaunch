@@ -23,11 +23,13 @@ final class MacroEditorModel: ObservableObject {
         case simulateKeystroke = "Keystroke"
         case runShortcut = "Shortcut"
         case runAppleScript = "AppleScript"
+        case toggleDetection = "Pause/Unpause"
         var id: String { rawValue }
     }
 
     @Published var step: Step = .setAlgorithm
     @Published var macroName: String = ""
+    @Published var actions: [MacroAction] = []
     @Published var actionKind: ActionKind = .launchApp
 
     // Open App
@@ -53,6 +55,10 @@ final class MacroEditorModel: ObservableObject {
     @Published var keyCode: UInt16 = 0
     @Published var keyModifiers: UInt64 = 0
     @Published var keyDisplayString: String = ""
+    @Published var keyHoldDurationMs: Int = 20
+    @Published var keyRepeatCount: Int = 1
+    @Published var keyDelayBetweenMs: Int = 50
+    @Published var accessibilityGranted: Bool = MacroActionExecutor.isAccessibilityTrusted(prompt: false)
 
     var moveCancellable: AnyCancellable?
 }
@@ -100,7 +106,8 @@ struct MacroEditorView: View {
             Divider()
             footerButtons
         }
-        .frame(width: 560, height: 580)
+        .frame(width: 640, height: 590)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
         .onAppear {
             populateIfEditing()
             recorder.startListening(initialMoves: editingMacro?.moves ?? [])
@@ -112,6 +119,10 @@ struct MacroEditorView: View {
                 }
             loadInstalledApps()
             loadAvailableShortcuts()
+            vm.accessibilityGranted = MacroActionExecutor.isAccessibilityTrusted(prompt: false)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            vm.accessibilityGranted = MacroActionExecutor.isAccessibilityTrusted(prompt: false)
         }
         .onDisappear {
             vm.moveCancellable?.cancel()
@@ -157,11 +168,17 @@ struct MacroEditorView: View {
                         .font(.title3)
                         .foregroundStyle(.orange)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Calibration Reminder")
+                        Text("Orientation Reminder")
                             .font(.subheadline.weight(.semibold))
-                        Text("Hold the cube with the green center facing you and the yellow center facing up.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        if appState.bluetooth.isCalibrated {
+                            Text("Hold the cube in your calibrated orientation: \(appState.bluetooth.calibrationDescription).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Turn your Right face once, then your Top face once to calibrate before recording.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Spacer()
                 }
@@ -169,19 +186,15 @@ struct MacroEditorView: View {
             }
 
             if !appState.bluetooth.connectionState.isConnected {
-                Label("Connect your GAN cube in the main window to record moves.", systemImage: "exclamationmark.triangle.fill")
+                Label("Connect your smartcube in the main window to record moves.", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
                     .foregroundStyle(.orange)
             } else if !appState.bluetooth.isCalibrated {
                 HStack {
-                    Label("Cube not calibrated yet.", systemImage: "exclamationmark.triangle.fill")
+                    Label("Cube not calibrated yet — turn Right then Top face.", systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
                         .foregroundStyle(.orange)
                     Spacer()
-                    Button("Confirm Calibration") {
-                        appState.bluetooth.confirmCalibration()
-                    }
-                    .controlSize(.small)
                 }
             }
 
@@ -266,40 +279,82 @@ struct MacroEditorView: View {
     // MARK: - Step 2: Set Action
 
     private var step2View: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Algorithm:")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(recorder.recordedMoves.joined(separator: " "))
-                    .font(.system(.caption, design: .monospaced).weight(.semibold))
-            }
-            .padding(8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("Algorithm:")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Text(recorder.recordedMoves.joined(separator: " "))
+                        .font(.system(.caption, design: .monospaced).weight(.semibold))
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 6))
 
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Macro Name")
-                    .font(.subheadline.weight(.medium))
-                TextField("e.g. Open Safari, Type Email, Run Focus Shortcut", text: $vm.macroName)
-                    .textFieldStyle(.roundedBorder)
-            }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Macro Name")
+                        .font(.subheadline.weight(.medium))
+                    TextField("e.g. Open Safari, Type Email, Run Focus Shortcut", text: $vm.macroName)
+                        .textFieldStyle(.roundedBorder)
+                }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Action Type")
-                    .font(.subheadline.weight(.medium))
-                Picker("Action Type", selection: $vm.actionKind) {
-                    ForEach(MacroEditorModel.ActionKind.allCases) { kind in
-                        Text(kind.rawValue).tag(kind)
+                if !vm.actions.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("Queued Actions (\(vm.actions.count))")
+                            .font(.subheadline.weight(.medium))
+                        ForEach(Array(vm.actions.enumerated()), id: \.offset) { index, act in
+                            HStack(spacing: 8) {
+                                Image(systemName: act.systemImageName)
+                                    .foregroundStyle(Color.accentColor)
+                                Text("\(index + 1). \(act.summary)")
+                                    .font(.caption)
+                                    .lineLimit(1)
+                                Spacer()
+                                Button {
+                                    vm.actions.remove(at: index)
+                                } label: {
+                                    Image(systemName: "trash")
+                                        .foregroundStyle(.red)
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 5)
+                            .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
+                        }
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
 
-            GroupBox {
-                actionConfigView
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(vm.actions.isEmpty ? "Action Type" : "Add Another Action")
+                            .font(.subheadline.weight(.medium))
+                        Spacer()
+                        Button {
+                            if let act = buildCurrentAction() {
+                                vm.actions.append(act)
+                                resetCurrentActionFields()
+                            }
+                        } label: {
+                            Label("Add Action", systemImage: "plus.circle")
+                        }
+                        .controlSize(.small)
+                        .disabled(!canBuildCurrentAction)
+                    }
+                    Picker("Action Type", selection: $vm.actionKind) {
+                        ForEach(MacroEditorModel.ActionKind.allCases) { kind in
+                            Text(kind.rawValue).tag(kind)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+
+                GroupBox {
+                    actionConfigView
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
             }
         }
     }
@@ -385,9 +440,12 @@ struct MacroEditorView: View {
                     .font(.caption.weight(.medium))
                 TextEditor(text: $vm.textToType)
                     .font(.system(.body, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
                     .frame(height: 110)
-                    .border(Color.secondary.opacity(0.25))
-                if !MacroActionExecutor.isAccessibilityTrusted(prompt: false) {
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.14), lineWidth: 1))
+                if !vm.accessibilityGranted {
                     accessibilityWarningRow
                 }
             }
@@ -399,9 +457,12 @@ struct MacroEditorView: View {
                 KeystrokeRecorderView(
                     keyCode: $vm.keyCode,
                     modifiers: $vm.keyModifiers,
-                    displayString: $vm.keyDisplayString
+                    displayString: $vm.keyDisplayString,
+                    holdDurationMs: $vm.keyHoldDurationMs,
+                    repeatCount: $vm.keyRepeatCount,
+                    delayBetweenMs: $vm.keyDelayBetweenMs
                 )
-                if !MacroActionExecutor.isAccessibilityTrusted(prompt: false) {
+                if !vm.accessibilityGranted {
                     accessibilityWarningRow
                 }
             }
@@ -436,8 +497,20 @@ struct MacroEditorView: View {
                 }
                 TextEditor(text: $vm.appleScriptSource)
                     .font(.system(.caption, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
                     .frame(height: 140)
-                    .border(Color.secondary.opacity(0.25))
+                    .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.primary.opacity(0.14), lineWidth: 1))
+            }
+
+        case .toggleDetection:
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Pause / Unpause Detection", systemImage: "pause.circle")
+                    .font(.subheadline.weight(.medium))
+                Text("Toggles macro detection between Armed and Paused. This algorithm still works even while detection is paused so you can unpause with your cube.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
     }
@@ -497,8 +570,7 @@ struct MacroEditorView: View {
         .padding(.vertical, 12)
     }
 
-    private var canSave: Bool {
-        guard !recorder.recordedMoves.isEmpty else { return false }
+    private var canBuildCurrentAction: Bool {
         switch vm.actionKind {
         case .launchApp: return !vm.appPath.isEmpty
         case .openURL: return !vm.websiteURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -506,7 +578,49 @@ struct MacroEditorView: View {
         case .runShortcut: return !vm.shortcutName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .runAppleScript: return !vm.appleScriptSource.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .simulateKeystroke: return !vm.keyDisplayString.isEmpty
+        case .toggleDetection: return true
         }
+    }
+
+    private var canSave: Bool {
+        guard !recorder.recordedMoves.isEmpty else { return false }
+        return !vm.actions.isEmpty || canBuildCurrentAction
+    }
+
+    private func buildCurrentAction() -> MacroAction? {
+        guard canBuildCurrentAction else { return nil }
+        switch vm.actionKind {
+        case .launchApp:
+            return .launchApp(appPath: vm.appPath, appName: vm.appName)
+        case .openURL:
+            return .openURL(urlString: vm.websiteURL.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .typeText:
+            return .typeText(text: vm.textToType)
+        case .runShortcut:
+            return .runShortcut(name: vm.shortcutName.trimmingCharacters(in: .whitespacesAndNewlines))
+        case .runAppleScript:
+            return .runAppleScript(script: vm.appleScriptSource)
+        case .simulateKeystroke:
+            return .simulateKeystroke(
+                keyCode: vm.keyCode,
+                modifiers: vm.keyModifiers,
+                displayString: vm.keyDisplayString,
+                holdDurationMs: vm.keyHoldDurationMs,
+                repeatCount: vm.keyRepeatCount,
+                delayBetweenMs: vm.keyDelayBetweenMs
+            )
+        case .toggleDetection:
+            return .toggleDetection
+        }
+    }
+
+    private func resetCurrentActionFields() {
+        vm.appPath = ""
+        vm.appName = ""
+        vm.websiteURL = ""
+        vm.textToType = ""
+        vm.shortcutName = ""
+        vm.keyDisplayString = ""
     }
 
     // MARK: - Helpers
@@ -514,28 +628,36 @@ struct MacroEditorView: View {
     private func populateIfEditing() {
         guard let macro = editingMacro else { return }
         vm.macroName = macro.name
-        switch macro.action {
-        case .launchApp(let path, let name):
-            vm.actionKind = .launchApp
-            vm.appPath = path
-            vm.appName = name
-        case .openURL(let url):
-            vm.actionKind = .openURL
-            vm.websiteURL = url
-        case .typeText(let text):
-            vm.actionKind = .typeText
-            vm.textToType = text
-        case .runShortcut(let name):
-            vm.actionKind = .runShortcut
-            vm.shortcutName = name
-        case .runAppleScript(let script):
-            vm.actionKind = .runAppleScript
-            vm.appleScriptSource = script
-        case .simulateKeystroke(let code, let mods, let display):
-            vm.actionKind = .simulateKeystroke
-            vm.keyCode = code
-            vm.keyModifiers = mods
-            vm.keyDisplayString = display
+        vm.actions = macro.actions
+        if let first = macro.actions.first {
+            switch first {
+            case .launchApp(let path, let name):
+                vm.actionKind = .launchApp
+                vm.appPath = path
+                vm.appName = name
+            case .openURL(let url):
+                vm.actionKind = .openURL
+                vm.websiteURL = url
+            case .typeText(let text):
+                vm.actionKind = .typeText
+                vm.textToType = text
+            case .runShortcut(let name):
+                vm.actionKind = .runShortcut
+                vm.shortcutName = name
+            case .runAppleScript(let script):
+                vm.actionKind = .runAppleScript
+                vm.appleScriptSource = script
+            case .simulateKeystroke(let code, let mods, let display, let holdMs, let repeats, let delayMs):
+                vm.actionKind = .simulateKeystroke
+                vm.keyCode = code
+                vm.keyModifiers = mods
+                vm.keyDisplayString = display
+                vm.keyHoldDurationMs = holdMs
+                vm.keyRepeatCount = repeats
+                vm.keyDelayBetweenMs = delayMs
+            case .toggleDetection:
+                vm.actionKind = .toggleDetection
+            }
         }
     }
 
@@ -604,32 +726,22 @@ struct MacroEditorView: View {
         let finalName = vm.macroName.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = finalName.isEmpty ? vm.actionKind.rawValue : finalName
 
-        let action: MacroAction
-        switch vm.actionKind {
-        case .launchApp:
-            action = .launchApp(appPath: vm.appPath, appName: vm.appName)
-        case .openURL:
-            action = .openURL(urlString: vm.websiteURL.trimmingCharacters(in: .whitespacesAndNewlines))
-        case .typeText:
-            action = .typeText(text: vm.textToType)
-        case .runShortcut:
-            action = .runShortcut(name: vm.shortcutName.trimmingCharacters(in: .whitespacesAndNewlines))
-        case .runAppleScript:
-            action = .runAppleScript(script: vm.appleScriptSource)
-        case .simulateKeystroke:
-            action = .simulateKeystroke(keyCode: vm.keyCode, modifiers: vm.keyModifiers, displayString: vm.keyDisplayString)
+        var finalActions = vm.actions
+        if finalActions.isEmpty, let current = buildCurrentAction() {
+            finalActions.append(current)
         }
+        guard !finalActions.isEmpty else { return }
 
         if var existing = editingMacro {
             existing.name = resolvedName
             existing.moves = recorder.recordedMoves
-            existing.action = action
+            existing.actions = finalActions
             appState.store.update(existing)
         } else {
             let newMacro = CubeMacro(
                 name: resolvedName,
                 moves: recorder.recordedMoves,
-                action: action
+                actions: finalActions
             )
             appState.store.add(newMacro)
         }

@@ -68,33 +68,76 @@ struct GanMacroCoreTests {
         #expect(m2.serial == 12)
     }
 
-    @Test("Idle-based detector does not fire prefix macro mid-sequence")
-    func idleMatchingDoesNotFirePrefixMidSequence() {
+    @Test("Variable buffer waits when longer prefix exists, fires instantly when unique")
+    func variableBufferPrefixAndInstantMatching() {
         let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("test_macros_\(UUID().uuidString).json")
         defer { try? FileManager.default.removeItem(at: tempURL) }
 
         let store = MacroStore(fileURL: tempURL)
         let shortMacro = CubeMacro(name: "Short", moves: ["R", "U"], action: .runShortcut(name: "Short"))
         let longMacro = CubeMacro(name: "Sexy Move", moves: ["R", "U", "R'", "U'"], action: .runShortcut(name: "Sexy"))
+        let leftMacro = CubeMacro(name: "Left", moves: ["L'", "U'", "L", "U"], actions: [
+            .runShortcut(name: "Left1"),
+            .openURL(urlString: "https://example.com")
+        ])
         store.add(shortMacro)
         store.add(longMacro)
+        store.add(leftMacro)
 
         let mockExec = MockExecutor()
         let detector = MacroDetector(store: store, executor: mockExec, idleInterval: 2.0)
 
-        // Stream moves: R, U (exact match for Short), then R', U'
+        // 1. Stream R, U -> matches Short, but Sexy Move has it as prefix, so MUST wait
         detector.handleMove("R", isConnected: true, isCalibrated: true)
         detector.handleMove("U", isConnected: true, isCalibrated: true)
         #expect(mockExec.executed.isEmpty)
 
+        // Continuing to R', U' -> nothing longer starts with R U R' U', so fires INSTANTLY!
         detector.handleMove("R'", isConnected: true, isCalibrated: true)
         detector.handleMove("U'", isConnected: true, isCalibrated: true)
-        #expect(mockExec.executed.isEmpty)
-
-        // Idle gap expires:
-        detector.evaluateBufferNow()
         #expect(mockExec.executed == [.runShortcut(name: "Sexy")])
         #expect(detector.liveBuffer.isEmpty)
+
+        // 2. If user stops at R, U and idle expires, Short fires
+        mockExec.executed.removeAll()
+        detector.handleMove("R", isConnected: true, isCalibrated: true)
+        detector.handleMove("U", isConnected: true, isCalibrated: true)
+        #expect(mockExec.executed.isEmpty)
+        detector.evaluateBufferNow()
+        #expect(mockExec.executed == [.runShortcut(name: "Short")])
+
+        // 3. Multi-action macro fires all actions instantly when no longer prefix exists
+        mockExec.executed.removeAll()
+        detector.handleMove("L'", isConnected: true, isCalibrated: true)
+        detector.handleMove("U'", isConnected: true, isCalibrated: true)
+        detector.handleMove("L", isConnected: true, isCalibrated: true)
+        detector.handleMove("U", isConnected: true, isCalibrated: true)
+        #expect(mockExec.executed == [.runShortcut(name: "Left1"), .openURL(urlString: "https://example.com")])
+    }
+
+    @Test("Toggle Detection macro works even while paused")
+    func toggleDetectionWorksWhenPaused() {
+        let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("test_macros_\(UUID().uuidString).json")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let store = MacroStore(fileURL: tempURL)
+        store.add(CubeMacro(name: "Toggle", moves: ["F", "F'"], action: .toggleDetection))
+        store.add(CubeMacro(name: "Other", moves: ["R", "R'"], action: .runShortcut(name: "Other")))
+
+        let mockExec = MockExecutor()
+        let detector = MacroDetector(store: store, executor: mockExec, idleInterval: 2.0)
+        detector.isArmed = false
+
+        // Non-toggle macro must NOT fire while paused
+        detector.handleMove("R", isConnected: true, isCalibrated: true)
+        detector.handleMove("R'", isConnected: true, isCalibrated: true)
+        detector.evaluateBufferNow()
+        #expect(mockExec.executed.isEmpty)
+
+        // Toggle macro MUST fire while paused
+        detector.handleMove("F", isConnected: true, isCalibrated: true)
+        detector.handleMove("F'", isConnected: true, isCalibrated: true)
+        #expect(mockExec.executed == [.toggleDetection])
     }
 
     @Test("Non-matching sequence discards buffer without firing")
@@ -174,6 +217,31 @@ struct GanMacroCoreTests {
         #expect(CubeOrientationMapper(rawRight: 1, rawUp: 1) == nil)
     }
 
+    @Test("GoCube protocol decodes move frames with checksum validation")
+    func goCubeMoveDecoding() {
+        let driver = GoCubeProtocolDriver()
+        // Frame: 0x2A, len=6, type=1 (move), axis=2 (axisPerm[2]=0=U), dir=0, checksum, 0x0D, 0x0A
+        // axisByte = (2 << 1) | 0 = 4, dirByte = 0
+        var frame: [UInt8] = [0x2A, 0x06, 0x01, 0x04, 0x00, 0x00, 0x0D, 0x0A]
+        let sum = frame[0...4].reduce(0) { $0 + Int($1) } & 0xFF
+        frame[5] = UInt8(sum)
+
+        let events = driver.handleStateEvent(Data(frame), timestamp: 1.0, sendRawCommand: { _ in }, requestDisconnect: {})
+        guard case .move(let m)? = events.first else {
+            Issue.record("Expected GoCube move event")
+            return
+        }
+        #expect(m.move == "U")
+    }
+
+    @Test("GanPacketValidator rejects invalid Gen2 event types")
+    func packetValidatorRejectsGarbage() {
+        let bad = Data(repeating: 0xFF, count: 20)
+        #expect(!GanPacketValidator.isValidGen2(bad))
+        #expect(!GanPacketValidator.isValidGen3(bad))
+        #expect(!GanPacketValidator.isValidGen4(bad))
+    }
+
     private func makeGen2MovePacket(serial: Int, face: Int, direction: Int) -> Data {
         var bytes = [UInt8](repeating: 0, count: 20)
         bytes[0] = UInt8((0x02 << 4) | ((serial >> 4) & 0x0F))
@@ -188,5 +256,8 @@ private final class MockExecutor: MacroActionExecuting {
     var executed: [MacroAction] = []
     func execute(_ action: MacroAction) {
         executed.append(action)
+    }
+    func execute(_ actions: [MacroAction]) {
+        executed.append(contentsOf: actions)
     }
 }

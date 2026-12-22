@@ -124,69 +124,218 @@ final class KeystrokeDropdownModel: ObservableObject {
     @Published var modifier1: KeyModifierOption = .none
     @Published var modifier2: KeyModifierOption = .none
     @Published var selectedKeyCode: UInt16 = UInt16(kVK_Tab)
+    @Published var isRecording = false
+    @Published var showManualEntry = false
     @Published var hasInitialized = false
+    var eventMonitor: Any?
 }
 
 struct KeystrokeRecorderView: View {
     @Binding var keyCode: UInt16
     @Binding var modifiers: UInt64
     @Binding var displayString: String
+    @Binding var holdDurationMs: Int
+    @Binding var repeatCount: Int
+    @Binding var delayBetweenMs: Int
 
     @StateObject private var model = KeystrokeDropdownModel()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Picker("Modifier 1", selection: $model.modifier1) {
-                    ForEach(KeyModifierOption.allCases) { opt in
-                        Text(opt.rawValue).tag(opt)
-                    }
+            HStack(spacing: 8) {
+                Button {
+                    toggleRecording()
+                } label: {
+                    Label(
+                        model.isRecording ? "Press shortcut now… (Esc to cancel)" : "Record Keystroke",
+                        systemImage: model.isRecording ? "record.circle.fill" : "keyboard"
+                    )
                 }
-                .labelsHidden()
-                .frame(width: 115)
+                .buttonStyle(.borderedProminent)
+                .tint(model.isRecording ? .orange : .accentColor)
 
-                Text("+")
-                    .foregroundStyle(.secondary)
-
-                Picker("Modifier 2", selection: $model.modifier2) {
-                    ForEach(KeyModifierOption.allCases) { opt in
-                        Text(opt.rawValue).tag(opt)
-                    }
+                Button(model.showManualEntry ? "Hide Manual" : "Manual Entry") {
+                    model.showManualEntry.toggle()
                 }
-                .labelsHidden()
-                .frame(width: 115)
+                .controlSize(.small)
 
-                Text("+")
-                    .foregroundStyle(.secondary)
+                Spacer()
 
-                Picker("Key", selection: $model.selectedKeyCode) {
-                    ForEach(KeyOption.allKeys) { key in
-                        Text(key.label).tag(key.keyCode)
-                    }
-                }
-                .labelsHidden()
-                .frame(width: 120)
-            }
-
-            if !displayString.isEmpty {
-                HStack(spacing: 6) {
-                    Text("Shortcut:")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                if !displayString.isEmpty {
                     Text(displayString)
                         .font(.system(.caption, design: .monospaced).weight(.semibold))
                         .padding(.horizontal, 8)
-                        .padding(.vertical, 3)
-                        .background(.quaternary, in: Capsule())
+                        .padding(.vertical, 4)
+                        .background(Color(nsColor: .controlBackgroundColor), in: Capsule())
+                        .overlay(Capsule().stroke(Color.primary.opacity(0.15), lineWidth: 1))
+                }
+            }
+
+            if model.showManualEntry {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Manual Shortcut Builder (for system-intercepted hotkeys like ⌘+Tab)")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+
+                    HStack(spacing: 6) {
+                        Picker("Modifier 1", selection: $model.modifier1) {
+                            ForEach(KeyModifierOption.allCases) { opt in
+                                Text(opt.rawValue).tag(opt)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 110)
+
+                        Text("+").foregroundStyle(.secondary)
+
+                        Picker("Modifier 2", selection: $model.modifier2) {
+                            ForEach(KeyModifierOption.allCases) { opt in
+                                Text(opt.rawValue).tag(opt)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 110)
+
+                        Text("+").foregroundStyle(.secondary)
+
+                        Picker("Key", selection: $model.selectedKeyCode) {
+                            ForEach(KeyOption.allKeys) { key in
+                                Text(key.label).tag(key.keyCode)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 115)
+                    }
+                }
+                .padding(8)
+                .background(Color(nsColor: .controlBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Timing & Repeat Details")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                HStack(spacing: 16) {
+                    HStack(spacing: 6) {
+                        Text("Hold:")
+                            .font(.caption)
+                        Stepper("\(holdDurationMs) ms", value: $holdDurationMs, in: 10...5000, step: 10)
+                            .font(.caption.monospacedDigit())
+                    }
+
+                    HStack(spacing: 6) {
+                        Text("Repeats:")
+                            .font(.caption)
+                        Stepper("\(repeatCount)×", value: $repeatCount, in: 1...50)
+                            .font(.caption.monospacedDigit())
+                    }
+                }
+
+                if repeatCount > 1 {
+                    HStack(spacing: 6) {
+                        Text("Delay between clicks:")
+                            .font(.caption)
+                        Stepper("\(delayBetweenMs) ms", value: $delayBetweenMs, in: 0...5000, step: 10)
+                            .font(.caption.monospacedDigit())
+                    }
                 }
             }
         }
         .onAppear {
             loadFromBindings()
         }
-        .onChange(of: model.modifier1) { _, _ in syncToBindings() }
-        .onChange(of: model.modifier2) { _, _ in syncToBindings() }
-        .onChange(of: model.selectedKeyCode) { _, _ in syncToBindings() }
+        .onDisappear {
+            stopRecording()
+        }
+        .onChange(of: model.modifier1) { _, _ in
+            if model.showManualEntry { syncToBindings() }
+        }
+        .onChange(of: model.modifier2) { _, _ in
+            if model.showManualEntry { syncToBindings() }
+        }
+        .onChange(of: model.selectedKeyCode) { _, _ in
+            if model.showManualEntry { syncToBindings() }
+        }
+    }
+
+    private func toggleRecording() {
+        if model.isRecording {
+            stopRecording()
+        } else {
+            startRecording()
+        }
+    }
+
+    private func startRecording() {
+        model.isRecording = true
+        model.eventMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            let modifierOnlyKeyCodes: Set<UInt16> = [54, 55, 56, 57, 58, 59, 60, 61, 62, 63]
+            if modifierOnlyKeyCodes.contains(event.keyCode) {
+                return nil
+            }
+
+            let relevantFlags = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            if event.keyCode == UInt16(kVK_Escape) && relevantFlags.isEmpty {
+                stopRecording()
+                return nil
+            }
+
+            var cgFlags = CGEventFlags()
+            var matchedMods: [KeyModifierOption] = []
+            if relevantFlags.contains(.command) {
+                cgFlags.insert(.maskCommand)
+                matchedMods.append(.command)
+            }
+            if relevantFlags.contains(.option) {
+                cgFlags.insert(.maskAlternate)
+                matchedMods.append(.option)
+            }
+            if relevantFlags.contains(.control) {
+                cgFlags.insert(.maskControl)
+                matchedMods.append(.control)
+            }
+            if relevantFlags.contains(.shift) {
+                cgFlags.insert(.maskShift)
+                matchedMods.append(.shift)
+            }
+
+            model.modifier1 = matchedMods.count > 0 ? matchedMods[0] : .none
+            model.modifier2 = matchedMods.count > 1 ? matchedMods[1] : .none
+            model.selectedKeyCode = event.keyCode
+
+            keyCode = event.keyCode
+            modifiers = cgFlags.rawValue
+            displayString = Self.formatRecorded(
+                keyCode: event.keyCode,
+                mods: matchedMods,
+                chars: event.charactersIgnoringModifiers
+            )
+            stopRecording()
+            return nil
+        }
+    }
+
+    private func stopRecording() {
+        model.isRecording = false
+        if let monitor = model.eventMonitor {
+            NSEvent.removeMonitor(monitor)
+            model.eventMonitor = nil
+        }
+    }
+
+    private static func formatRecorded(keyCode: UInt16, mods: [KeyModifierOption], chars: String?) -> String {
+        var parts = mods.map { $0.shortSymbol }
+        if let known = KeyOption.allKeys.first(where: { $0.keyCode == keyCode }) {
+            parts.append(known.label)
+        } else if let chars, !chars.isEmpty {
+            parts.append(chars.uppercased())
+        } else {
+            parts.append("Key(\(keyCode))")
+        }
+        return parts.joined(separator: " + ")
     }
 
     private func loadFromBindings() {
@@ -205,12 +354,7 @@ struct KeystrokeRecorderView: View {
             if KeyOption.allKeys.contains(where: { $0.keyCode == keyCode }) {
                 model.selectedKeyCode = keyCode
             }
-        } else {
-            model.modifier1 = .command
-            model.modifier2 = .none
-            model.selectedKeyCode = UInt16(kVK_Tab)
         }
-        syncToBindings()
     }
 
     private func syncToBindings() {

@@ -49,6 +49,7 @@ struct MenuBarPopoverView: View {
             footerBar
         }
         .frame(width: 360, height: 520)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
     }
 
     // MARK: - Header
@@ -209,7 +210,7 @@ struct MenuBarPopoverView: View {
         case .connected:
             HStack {
                 if bt.isCalibrated {
-                    Label("Calibrated (Green Front, Yellow Up)", systemImage: "checkmark.seal.fill")
+                    Label("Calibrated (\(bt.calibrationDescription))", systemImage: "checkmark.seal.fill")
                         .font(.caption)
                         .foregroundStyle(.green)
                 } else {
@@ -373,7 +374,7 @@ struct MenuBarPopoverView: View {
                                 Text(macro.algorithmDisplay)
                                     .font(.system(.caption, design: .monospaced))
                                     .foregroundStyle(.primary)
-                                Text(macro.action.summary)
+                                Text(macro.actionsSummary)
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }

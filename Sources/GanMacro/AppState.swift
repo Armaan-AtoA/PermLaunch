@@ -1,7 +1,32 @@
 import Foundation
+import SwiftUI
 import AppKit
 import Combine
 import GanMacroCore
+
+public enum AppAppearanceMode: String, CaseIterable, Identifiable {
+    case system = "System"
+    case light = "Light"
+    case dark = "Dark"
+
+    public var id: String { rawValue }
+
+    public var colorScheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+
+    public var systemImageName: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon.fill"
+        }
+    }
+}
 
 @MainActor
 public final class AppState: ObservableObject {
@@ -9,6 +34,13 @@ public final class AppState: ObservableObject {
     public let store = MacroStore()
     public let executor = MacroActionExecutor()
     public let detector: MacroDetector
+
+    @Published public var appearanceMode: AppAppearanceMode {
+        didSet {
+            UserDefaults.standard.set(appearanceMode.rawValue, forKey: "permlaunch.appearanceMode")
+            applyAppearance()
+        }
+    }
 
     @Published public var showMenuBarIcon: Bool {
         didSet {
@@ -27,6 +59,12 @@ public final class AppState: ObservableObject {
         }
     }
 
+    @Published public var requireCalibrationPopup: Bool {
+        didSet {
+            UserDefaults.standard.set(requireCalibrationPopup, forKey: "permlaunch.requireCalibrationPopup")
+        }
+    }
+
     @Published public var editingMacro: CubeMacro?
     @Published public var isMacroEditorPresented: Bool = false
 
@@ -36,9 +74,17 @@ public final class AppState: ObservableObject {
     public init() {
         let savedMenuBar = UserDefaults.standard.bool(forKey: "ganmacro.showMenuBarIcon")
         let savedDock = UserDefaults.standard.object(forKey: "ganmacro.showDockIcon") as? Bool ?? true
+        let savedAppearance = UserDefaults.standard.string(forKey: "permlaunch.appearanceMode")
+            .flatMap(AppAppearanceMode.init(rawValue:)) ?? .system
+        let savedCalPopup = UserDefaults.standard.object(forKey: "permlaunch.requireCalibrationPopup") as? Bool ?? true
+        self.appearanceMode = savedAppearance
+        self.requireCalibrationPopup = savedCalPopup
         self.showMenuBarIcon = savedMenuBar
         self.showDockIcon = savedMenuBar ? savedDock : true
         self.detector = MacroDetector(store: store, executor: executor, idleInterval: 2.0)
+        self.executor.onToggleDetection = { [weak self] in
+            self?.detector.isArmed.toggle()
+        }
 
         // Forward cube moves to runtime detector
         bluetooth.movePublisher
@@ -68,6 +114,24 @@ public final class AppState: ObservableObject {
     public func applyActivationPolicy() {
         let shouldShowDock = showDockIcon || !showMenuBarIcon
         NSApp.setActivationPolicy(shouldShowDock ? .regular : .accessory)
+    }
+
+    public func applyAppearance() {
+        switch appearanceMode {
+        case .system:
+            NSApp.appearance = nil
+        case .light:
+            NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark:
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+        }
+    }
+
+    public func cycleAppearance() {
+        let all = AppAppearanceMode.allCases
+        if let idx = all.firstIndex(of: appearanceMode) {
+            appearanceMode = all[(idx + 1) % all.count]
+        }
     }
 
     public func openAddMacro() {

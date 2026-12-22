@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         appState.applyActivationPolicy()
+        appState.applyAppearance()
 
         appState.onMenuBarIconToggled = { [weak self] enabled in
             self?.updateStatusItem(enabled: enabled)

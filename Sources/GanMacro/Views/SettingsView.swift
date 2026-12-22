@@ -1,12 +1,30 @@
 import SwiftUI
+import AppKit
 import GanMacroCore
+
+@MainActor
+final class SettingsUIModel: ObservableObject {
+    @Published var accessibilityGranted: Bool = MacroActionExecutor.isAccessibilityTrusted(prompt: false)
+
+    func refreshAccessibility() {
+        accessibilityGranted = MacroActionExecutor.isAccessibilityTrusted(prompt: false)
+    }
+}
 
 struct SettingsView: View {
     @ObservedObject var appState: AppState
+    @StateObject private var uiModel = SettingsUIModel()
 
     var body: some View {
         Form {
             Section("Appearance & System Integration") {
+                Picker("Theme", selection: $appState.appearanceMode) {
+                    ForEach(AppAppearanceMode.allCases) { mode in
+                        Text(mode.rawValue).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+
                 Toggle("Show Menu Bar Icon", isOn: $appState.showMenuBarIcon)
                 Text("Adds a quick-access cube icon to the macOS menu bar.")
                     .font(.caption)
@@ -21,7 +39,12 @@ struct SettingsView: View {
                 }
             }
 
-            Section("Bluetooth & Detection") {
+            Section("Bluetooth & Calibration") {
+                Toggle("Require Calibration Popup on Connect", isOn: $appState.requireCalibrationPopup)
+                Text("Shows a full-window prompt to turn your Right and Top faces whenever a cube connects.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
                 Toggle("Auto-Reconnect to Last Paired Cube", isOn: Binding(
                     get: { appState.bluetooth.autoReconnect },
                     set: { appState.bluetooth.autoReconnect = $0 }
@@ -39,21 +62,33 @@ struct SettingsView: View {
             Section("Permissions") {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Accessibility (for Keystroke Simulation)")
-                        Text(MacroActionExecutor.isAccessibilityTrusted(prompt: false)
+                        Text("Accessibility (for Keystroke & Text Simulation)")
+                        Text(uiModel.accessibilityGranted
                              ? "Granted"
-                             : "Not granted — required for Simulate Keystroke actions")
+                             : "Not granted — required for Type Text and Keystroke actions")
                             .font(.caption)
-                            .foregroundStyle(MacroActionExecutor.isAccessibilityTrusted(prompt: false) ? .green : .orange)
+                            .foregroundStyle(uiModel.accessibilityGranted ? .green : .orange)
                     }
                     Spacer()
-                    Button("Check / Request") {
-                        _ = MacroActionExecutor.isAccessibilityTrusted(prompt: true)
+                    Button("Open Settings") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    Button("Refresh") {
+                        uiModel.refreshAccessibility()
                     }
                 }
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440, height: 340)
+        .frame(width: 460, height: 370)
+        .preferredColorScheme(appState.appearanceMode.colorScheme)
+        .onAppear {
+            uiModel.refreshAccessibility()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            uiModel.refreshAccessibility()
+        }
     }
 }

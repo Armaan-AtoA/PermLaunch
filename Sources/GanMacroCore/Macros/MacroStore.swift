@@ -49,6 +49,21 @@ public final class MacroStore: ObservableObject {
         }
     }
 
+    /// Returns true if any saved macro has `moves` as a strict prefix (i.e. a longer macro could still be completed).
+    public func hasLongerPrefixMatch(for moves: [String], enabledOnly: Bool = false, toggleOnly: Bool = false) -> Bool {
+        guard !moves.isEmpty else { return false }
+        return macros.contains { macro in
+            if enabledOnly && !macro.isEnabled { return false }
+            if toggleOnly && !macro.actions.contains(.toggleDetection) { return false }
+            return macro.moves.count > moves.count && Array(macro.moves.prefix(moves.count)) == moves
+        }
+    }
+
+    /// Returns true if any enabled macro contains `.toggleDetection`.
+    public func hasEnabledToggleMacro() -> Bool {
+        macros.contains { $0.isEnabled && $0.actions.contains(.toggleDetection) }
+    }
+
     public func load() {
         guard FileManager.default.fileExists(atPath: fileURL.path) else {
             macros = []
